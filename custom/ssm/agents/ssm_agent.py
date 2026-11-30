@@ -331,6 +331,19 @@ class SSMOnlineAgent(Agent):
             alpha_hats=alpha_hat,
         )
 
+    # ------------------------------------------------------------------
+    # Policy sampling is the one place this agent touches the DDPM.
+    #
+    # Every code path that needs policy actions (critic targets, Q_h
+    # candidates, the state gate) goes through ``_sample_vc_policy_actions``,
+    # and every call to it and to the other ``_sample_*`` / ``_estimate_*``
+    # helpers dispatches through ``type(agent)`` instead of naming
+    # ``SSMOnlineAgent``. A subclass that brings a different policy
+    # representation (e.g. ``SSMGMMAgent``) then only needs to override this
+    # method and ``eval_actions``, and all of the critic and safety machinery
+    # inherits it unchanged. Inside jit, ``type(agent)`` is a static Python
+    # class, so the dispatch costs nothing at run time.
+    # ------------------------------------------------------------------
     @staticmethod
     def _sample_vc_policy_actions(agent, observations: jnp.ndarray, num_samples: int, rng):
         if num_samples <= 0:
@@ -411,7 +424,7 @@ class SSMOnlineAgent(Agent):
         if agent.stage_mode == "stage_a":
             if base_policy_actions is not None:
                 return base_policy_actions[:, None, :], rng
-            return SSMOnlineAgent._sample_vc_policy_actions(agent, observations, 1, rng)
+            return type(agent)._sample_vc_policy_actions(agent, observations, 1, rng)
 
         if agent.stage_mode != "stage_b":
             raise ValueError(f"Unsupported stage_mode={agent.stage_mode!r}")
@@ -419,10 +432,10 @@ class SSMOnlineAgent(Agent):
         num_samples = max(int(agent.qh_min_k_samples), 1)
         if agent.qh_candidate_source == "policy_only":
             if base_policy_actions is None:
-                return SSMOnlineAgent._sample_vc_policy_actions(agent, observations, num_samples, rng)
+                return type(agent)._sample_vc_policy_actions(agent, observations, num_samples, rng)
             if num_samples <= 1:
                 return base_policy_actions[:, None, :], rng
-            extra_actions, rng = SSMOnlineAgent._sample_vc_policy_actions(
+            extra_actions, rng = type(agent)._sample_vc_policy_actions(
                 agent, observations, num_samples - 1, rng
             )
             base = base_policy_actions[:, None, :]
@@ -432,10 +445,10 @@ class SSMOnlineAgent(Agent):
             if base_policy_actions is not None:
                 policy_actions = base_policy_actions[:, None, :]
             else:
-                policy_actions, rng = SSMOnlineAgent._sample_vc_policy_actions(agent, observations, 1, rng)
+                policy_actions, rng = type(agent)._sample_vc_policy_actions(agent, observations, 1, rng)
             if num_samples <= 1:
                 return policy_actions, rng
-            gaussian_actions, rng = SSMOnlineAgent._sample_vc_gaussian_actions(
+            gaussian_actions, rng = type(agent)._sample_vc_gaussian_actions(
                 agent,
                 policy_actions[:, 0, :],
                 num_samples - 1,
@@ -466,20 +479,20 @@ class SSMOnlineAgent(Agent):
         use_target: bool,
         base_policy_actions: Optional[jnp.ndarray] = None,
     ):
-        candidate_actions, rng = SSMOnlineAgent._sample_qh_candidates(
+        candidate_actions, rng = type(agent)._sample_qh_candidates(
             agent,
             observations,
             rng,
             base_policy_actions=base_policy_actions,
         )
-        q_candidates = SSMOnlineAgent._evaluate_safe_critic_candidates_with_params(
+        q_candidates = type(agent)._evaluate_safe_critic_candidates_with_params(
             agent,
             observations,
             candidate_actions,
             params,
             use_target=use_target,
         )
-        q_est = SSMOnlineAgent._reduce_qh_candidates(agent, q_candidates)
+        q_est = type(agent)._reduce_qh_candidates(agent, q_candidates)
         candidate_count = jnp.asarray(candidate_actions.shape[1], dtype=jnp.float32)
         return q_est, candidate_count, rng
 
@@ -493,18 +506,15 @@ class SSMOnlineAgent(Agent):
         next_actions: Optional[jnp.ndarray] = None,
     ) -> Tuple[Agent, Dict[str, float]]:
 
-        # Sample next actions from current policy
+        # Sample next actions from current policy. This goes through the
+        # overridable sampling hook (not ddpm_sampler directly) so that
+        # subclasses with a different actor get correct critic targets. For
+        # the DDPM it is the same sampler call with the same RNG as before.
         if next_actions is None:
             key, rng = jax.random.split(agent.rng)
-            next_actions, rng = ddpm_sampler(
-                agent.score_model.apply_fn,
-                agent.score_model.params,
-                agent.T, rng, agent.act_dim,
-                batch['next_observations'],
-                agent.alphas, agent.alpha_hats,
-                agent.betas, agent.ddpm_temperature,
-                0,  # repeat_last_step
-                agent.clip_sampler)
+            next_actions, rng = type(agent)._sample_vc_policy_actions(
+                agent, batch['next_observations'], 1, rng)
+            next_actions = next_actions[:, 0, :]
         else:
             rng = agent.rng
 
@@ -608,7 +618,7 @@ class SSMOnlineAgent(Agent):
             rng = agent.rng
         else:
             key, rng = jax.random.split(agent.rng)
-            next_safe, candidate_count, rng = SSMOnlineAgent._estimate_qh_from_candidates(
+            next_safe, candidate_count, rng = type(agent)._estimate_qh_from_candidates(
                 agent,
                 batch["next_observations"],
                 key,
@@ -676,20 +686,20 @@ class SSMOnlineAgent(Agent):
         if agent.vc_mode != "buffer_expectile":
             policy_actions = None
             if agent.vc_policy_samples > 0:
-                policy_actions, rng = SSMOnlineAgent._sample_vc_policy_actions(
+                policy_actions, rng = type(agent)._sample_vc_policy_actions(
                     agent,
                     batch["observations"],
                     agent.vc_policy_samples,
                     rng,
                 )
                 qc_candidates.append(
-                    SSMOnlineAgent._evaluate_safe_critic_candidates(
+                    type(agent)._evaluate_safe_critic_candidates(
                         agent, batch["observations"], policy_actions
                     )
                 )
             if agent.vc_proposal_samples > 0:
                 proposal_centers = batch["actions"] if policy_actions is None else policy_actions[:, 0, :]
-                proposal_actions, rng = SSMOnlineAgent._sample_vc_gaussian_actions(
+                proposal_actions, rng = type(agent)._sample_vc_gaussian_actions(
                     agent,
                     proposal_centers,
                     agent.vc_proposal_samples,
@@ -697,7 +707,7 @@ class SSMOnlineAgent(Agent):
                     rng,
                 )
                 qc_candidates.append(
-                    SSMOnlineAgent._evaluate_safe_critic_candidates(
+                    type(agent)._evaluate_safe_critic_candidates(
                         agent, batch["observations"], proposal_actions
                     )
                 )
@@ -805,7 +815,7 @@ class SSMOnlineAgent(Agent):
             gate_candidate_count = jnp.asarray(0.0, dtype=jnp.float32)
             is_safe = jnp.where(vc <= safe_threshold, 1.0, 0.0)
         else:
-            gate_qh, gate_candidate_count, rng = SSMOnlineAgent._estimate_qh_from_candidates(
+            gate_qh, gate_candidate_count, rng = type(agent)._estimate_qh_from_candidates(
                 agent,
                 batch["observations"],
                 rng,
@@ -940,7 +950,7 @@ class SSMOnlineAgent(Agent):
             return new_agent, {**qc_info, **vc_info, **q_info, **actor_info}
 
         key, rng = jax.random.split(self.rng)
-        shared_next_actions, rng = SSMOnlineAgent._sample_vc_policy_actions(
+        shared_next_actions, rng = type(self)._sample_vc_policy_actions(
             self,
             batch["next_observations"],
             1,
@@ -968,7 +978,7 @@ class SSMOnlineAgent(Agent):
             return new_agent, {**qc_info, **vc_info, **q_info}
 
         key, rng = jax.random.split(self.rng)
-        shared_next_actions, rng = SSMOnlineAgent._sample_vc_policy_actions(
+        shared_next_actions, rng = type(self)._sample_vc_policy_actions(
             self,
             batch["next_observations"],
             1,

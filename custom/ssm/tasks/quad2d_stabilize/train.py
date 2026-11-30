@@ -54,8 +54,17 @@ flags.DEFINE_enum("eval_backend", "python", ["python", "p123"], "Training-time e
 flags.DEFINE_string(
     "agent",
     "dzfill_qhstage_v_2",
-    "Agent variant: nofill, dzfill, dzfill_qhstage_v_2, dzfill_adaptive, unified.",
+    "Agent variant: nofill, dzfill, dzfill_qhstage_v_2, dzfill_adaptive, unified, gmm_b.",
 )
+# gmm_b replaces the DDPM actor with a K-component Gaussian mixture fitted by
+# self-normalised importance-weighted MLE (see ssm/agents/ssm_gmm_agent.py).
+# Critics, the safety critic, and the sampled-Q_h gate are shared with
+# dzfill_qhstage_v_2, so the qh_* flags below still apply to it.
+flags.DEFINE_integer("gmm_K", 4, "gmm_b: number of mixture components.")
+flags.DEFINE_integer("gmm_M", 32, "gmm_b: candidate actions per state for the weighted-MLE actor update.")
+flags.DEFINE_float("gmm_rho", 0.2, "gmm_b: fraction of candidates drawn uniformly from the action box.")
+flags.DEFINE_float("gmm_tau", 1.0, "gmm_b: reward temperature in units of the per-state Q_r std.")
+flags.DEFINE_enum("gmm_temp_mode", "std", ["std", "fixed"], "gmm_b: per-state standardised or fixed alpha_r.")
 flags.DEFINE_float("M_q", 10.0, "QSM scaling factor.")
 flags.DEFINE_float("alpha_r", 1.0, "Reward gradient weight.")
 flags.DEFINE_float("beta_safety", 5.0, "Safety gradient weight.")
@@ -408,6 +417,11 @@ def parse_hidden_dims(value: str) -> Tuple[int, ...]:
 
 
 def get_agent_class(version):
+    # gmm_b is imported lazily, like the DDPM agent, so the module is only
+    # loaded when it is actually used.
+    if version == "gmm_b":
+        from ssm.agents.ssm_gmm_agent import SSMGMMAgent
+        return SSMGMMAgent
     if version not in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2"):
         raise ValueError("This example uses the sampled-Qh SSM learner.")
     from ssm.agents.ssm_agent import SSMOnlineAgent
@@ -576,6 +590,11 @@ def build_run_config() -> Dict[str, object]:
         "fused_update": True,
         "seed": FLAGS.seed,
         "agent": FLAGS.agent,
+        "gmm_K": FLAGS.gmm_K,
+        "gmm_M": FLAGS.gmm_M,
+        "gmm_rho": FLAGS.gmm_rho,
+        "gmm_tau": FLAGS.gmm_tau,
+        "gmm_temp_mode": FLAGS.gmm_temp_mode,
         "M_q": FLAGS.M_q,
         "alpha_r": FLAGS.alpha_r,
         "beta_safety": FLAGS.beta_safety,
@@ -779,12 +798,22 @@ def make_agent(env: Quad2DStabEnv):
             beta_lr=FLAGS.beta_lr,
             adaptive_beta=FLAGS.adaptive_beta,
         )
-    elif FLAGS.agent in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2"):
+    elif FLAGS.agent in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2", "gmm_b"):
         kwargs.update(
             stage_mode=FLAGS.qh_stage_mode,
             qh_candidate_source=FLAGS.qh_candidate_source,
             qh_min_k_samples=FLAGS.qh_min_k_samples,
             qh_min_k_sigma=FLAGS.qh_min_k_sigma,
+        )
+    # gmm_b takes the sampled-Q_h kwargs above (shared gate/critics) plus its
+    # own mixture hyperparameters.
+    if FLAGS.agent == "gmm_b":
+        kwargs.update(
+            gmm_K=FLAGS.gmm_K,
+            gmm_M=FLAGS.gmm_M,
+            gmm_rho=FLAGS.gmm_rho,
+            gmm_tau=FLAGS.gmm_tau,
+            gmm_temp_mode=FLAGS.gmm_temp_mode,
         )
     return SSMOnlineAgent.create(**kwargs)
 
@@ -1175,7 +1204,7 @@ def auto_run_name() -> str:
         "p123" if (FLAGS.env_backend == "p2" or FLAGS.eval_backend == "p123") else "",
         FLAGS.agent,
         f"{FLAGS.qh_stage_mode}_k{FLAGS.qh_min_k_samples}s{FLAGS.qh_min_k_sigma:g}"
-        if FLAGS.agent in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2")
+        if FLAGS.agent in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2", "gmm_b")
         else f"b{FLAGS.beta_safety:g}",
         q_part,
         f"qv{FLAGS.q_vel:g}_qa{FLAGS.q_angle:g}" if q_axis_split_active() else "",

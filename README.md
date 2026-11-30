@@ -15,6 +15,12 @@
 > by Boyang Li et al. The original Safe Score Matching code is the original
 > authors' work, released under the [MIT License](LICENSE); please cite their
 > paper (see [Citation](#citation)).
+>
+> **Additions in this fork:** a Gaussian-mixture-model (GMM) actor for the
+> planar quadrotor stabilize-avoid task
+> ([`ssm_gmm_agent.py`](custom/ssm/agents/ssm_gmm_agent.py),
+> [Stage A](configs/quad2d_stabilize_gmm_stage_a.yaml) and
+> [Stage B](configs/quad2d_stabilize_gmm_stage_b.yaml) configs).
 
 Safe Score Matching (SSM) combines an expressive diffusion policy with a learned
 Hamilton–Jacobi reachability critic: pursue reward through feasible actions,

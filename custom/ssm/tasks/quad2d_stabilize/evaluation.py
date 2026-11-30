@@ -52,6 +52,9 @@ def parse_hidden_dims(value, default):
 
 
 def _agent_cls_for_version(version):
+    if version == "gmm_b":
+        from ssm.agents.ssm_gmm_agent import SSMGMMAgent
+        return SSMGMMAgent
     if version not in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2"):
         raise ValueError("This example restores sampled-Qh SSM checkpoints.")
     from ssm.agents.ssm_agent import SSMOnlineAgent
@@ -112,12 +115,24 @@ def load_agent_from_checkpoint_stab(ckpt_path: str, eval_seed: int = 0) -> Loade
             beta_lr=float(config.get("beta_lr", 3e-4)),
             adaptive_beta=bool(config.get("adaptive_beta", False)),
         )
-    elif version in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2"):
+    elif version in ("dzfill_qhstage", "dzfill_qhstage_v_2", "dzfill_qhstage_v2", "gmm_b"):
         create_kwargs.update(
             stage_mode=str(config.get("qh_stage_mode", "stage_b")),
             qh_candidate_source=str(config.get("qh_candidate_source", "policy_plus_gaussian")),
             qh_min_k_samples=int(config.get("qh_min_k_samples", 8)),
             qh_min_k_sigma=float(config.get("qh_min_k_sigma", 0.3)),
+        )
+    # gmm_b checkpoints rebuild the mixture actor from the hyperparameters
+    # saved in the run config. They are read with [] rather than .get(), so a
+    # config missing them fails loudly instead of silently building a
+    # differently shaped actor than the one whose params we are restoring.
+    if version == "gmm_b":
+        create_kwargs.update(
+            gmm_K=int(config["gmm_K"]),
+            gmm_M=int(config["gmm_M"]),
+            gmm_rho=float(config["gmm_rho"]),
+            gmm_tau=float(config["gmm_tau"]),
+            gmm_temp_mode=str(config["gmm_temp_mode"]),
         )
 
     agent = SSMOnlineAgent.create(**create_kwargs)
